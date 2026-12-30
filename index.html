@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="bn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LikePay</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<style>
+body{margin:0;font-family:sans-serif;background:#f5f5f5;color:#222;padding-bottom:80px}
+header{background:linear-gradient(135deg,#e5352b,#8f120c);color:#fff;padding:14px;display:flex;justify-content:space-between;font-weight:bold;font-size:20px;text-shadow:0 0 8px #ffb3ae}
+main{padding:12px;max-width:480px;margin:auto}
+.c{background:#fff;border-radius:12px;padding:12px;margin-bottom:12px}
+img{width:100%;border-radius:8px}
+input,select,button{width:100%;box-sizing:border-box;padding:11px;margin:5px 0;border-radius:8px;border:1px solid #ccc;font-size:15px}
+button{background:#c6281d;color:#fff;border:0}
+.r{display:flex;gap:6px}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#fff;border-top:1px solid #ddd}
+nav button{background:none;color:#c6281d;font-size:12px;margin:0}
+</style></head><body>
+<header><span>LikePay</span><span id="bal"></span></header>
+<main id="m"></main>
+<nav id="nav" hidden><button onclick="feed()">🏠<br>ফিড</button><button onclick="buy()">🪙<br>কয়েন কিনুন</button><button onclick="create()">➕<br>পোস্ট</button><button onclick="withdraw()">💵<br>টাকা তুলুন</button><button onclick="support()">✈️<br>সাপোর্ট</button></nav>
+<script>
+const db=supabase.createClient('https://ygmeevrtuunkcsckzyxy.supabase.co','sb_publishable_VWTvn8QRc4C1lMU1rCHlUA_cXFuWL39');
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+let me,cfg={},pending=null;
+async function load(){
+  const {data:{user}}=await db.auth.getUser();
+  if(!user)return login();
+  me=(await db.from('profiles').select('*').eq('id',user.id).single()).data;
+  if(!me||me.is_banned){$('m').innerHTML='<div class="c">অ্যাকাউন্টটি বন্ধ আছে।</div>';return}
+  ((await db.from('settings').select('*')).data||[]).forEach(s=>cfg[s.key]=s.value);
+  $('nav').hidden=false;balance();feed();
+}
+async function balance(){
+  me=(await db.from('profiles').select('*').eq('id',me.id).single()).data;
+  $('bal').textContent='🪙 '+me.balance;
+}
+function login(){
+  $('m').innerHTML=`<div class="c"><input id="name" placeholder="নাম (নতুন হলে)"><input id="phone" placeholder="ফোন নম্বর (নতুন হলে)"><input id="em" type="email" placeholder="জিমেইল"><input id="pw" type="password" placeholder="পাসওয়ার্ড (কমপক্ষে ৬)"><button onclick="auth(false)">লগইন</button><button onclick="auth(true)">নতুন অ্যাকাউন্ট</button></div>`;
+}
+async function auth(isNew){
+  const email=$('em').value.trim(),password=$('pw').value;
+  const {error}=isNew?await db.auth.signUp({email,password,options:{data:{full_name:$('name').value,phone:$('phone').value}}}):await db.auth.signInWithPassword({email,password});
+  if(error)return alert(error.message);
+  load();
+}
+async function feed(){
+  const {data,error}=await db.from('posts').select('*,comments(body)').order('created_at',{ascending:false}).limit(30);
+  if(error)return alert(error.message);
+  $('m').innerHTML=data.map(p=>`<div class="c"><b>${esc(p.title)}</b>${p.image_path?`<img src="${db.storage.from('post-images').getPublicUrl(p.image_path).data.publicUrl}">`:''}
+  <button onclick="like('${p.id}')">❤️ লাইক দিন +${esc(cfg.like_reward)} কয়েন</button>
+  ${p.comments.map(c=>`<div>💬 ${esc(c.body)}</div>`).join('')}
+  <div class="r"><input id="k${p.id}" placeholder="কমেন্ট" maxlength="300"><button onclick="comment('${p.id}')">পাঠান</button></div>
+  <button onclick="share()">↗️ শেয়ার</button></div>`).join('')||'<div class="c">এখনো কোনো পোস্ট নেই।</div>';
+}
+async function like(id){
+  const w=window.open('about:blank');
+  const {data,error}=await db.rpc('start_like',{p_post:id});
+  if(error){w&&w.close();return alert(error.message)}
+  pending={id,at:Date.now()};
+  if(w){w.opener=null;w.location=data}else location.href=data;
+  setTimeout(confirmLike,(+cfg.dwell_seconds+1)*1000);
+}
+async function confirmLike(){
+  if(!pending||document.hidden||Date.now()-pending.at<(+cfg.dwell_seconds+1)*1000)return;
+  const {id}=pending;pending=null;
+  const {error}=await db.rpc('confirm_like',{p_post:id});
+  if(error)alert(error.message);
+  balance();
+}
+document.addEventListener('visibilitychange',confirmLike);
+async function comment(id){
+  const body=$('k'+id).value.trim();if(!body)return;
+  const {error}=await db.from('comments').insert({post_id:id,user_id:me.id,body});
+  error?alert(error.message):feed();
+}
+function share(){
+  if(navigator.share)navigator.share({title:'LikePay',url:location.origin}).catch(()=>{});
+  else navigator.clipboard.writeText(location.origin).then(()=>alert('লিঙ্ক কপি হয়েছে'));
+}
+function create(){
+  $('m').innerHTML=`<div class="c"><h3>পোস্ট তৈরি করুন</h3><input id="f" type="file" accept="image/*"><input id="t" placeholder="শিরোনাম"><input id="l" placeholder="https:// ডাইরেক্ট লিঙ্ক"><button onclick="post(this)">পোস্ট করুন</button></div>`;
+}
+async function shrink(file){
+  const im=await createImageBitmap(file),k=Math.min(1,1000/Math.max(im.width,im.height)),c=document.createElement('canvas');
+  c.width=im.width*k;c.height=im.height*k;c.getContext('2d').drawImage(im,0,0,c.width,c.height);
+  return new Promise(r=>c.toBlob(r,'image/jpeg',0.75));
+}
+async function post(btn){
+  const file=$('f').files[0],title=$('t').value.trim(),link=$('l').value.trim();
+  if(!title||!link.startsWith('https://'))return alert('শিরোনাম আর https:// লিঙ্ক দিন');
+  btn.disabled=true;
+  let path=null;
+  if(file){
+    path=me.id+'/'+Date.now()+'.jpg';
+    const {error}=await db.storage.from('post-images').upload(path,await shrink(file));
+    if(error){btn.disabled=false;return alert(error.message)}
+  }
+  const {error}=await db.rpc('create_post',{p_title:title,p_link:link,p_image:path});
+  if(error){btn.disabled=false;return alert(error.message)}
+  feed();
+}
+const methods='<select id="md"><option>বিকাশ</option><option>নগদ</option><option>বাইন্যান্স</option></select>';
+function buy(){
+  $('m').innerHTML=`<div class="c"><h3>কয়েন কিনুন</h3><p>এই নম্বরে টাকা পাঠান: <b>${esc(cfg.pay_number)}</b></p>${methods}<input id="n" type="number" placeholder="কত কয়েন"><input id="x" placeholder="ট্রানজ্যাকশন আইডি"><button onclick="send('request_purchase',{p_method:$('md').value,p_trx:$('x').value.trim(),p_coins:+$('n').value})">জমা দিন</button></div>`;
+}
+function withdraw(){
+  $('m').innerHTML=`<div class="c"><h3>টাকা তুলুন</h3><p>ন্যূনতম ${esc(cfg.min_withdraw_coins)} কয়েন</p>${methods}<input id="x" placeholder="নম্বর বা বাইন্যান্স আইডি"><input id="n" type="number" placeholder="কত কয়েন"><button onclick="send('request_withdraw',{p_method:$('md').value,p_account:$('x').value.trim(),p_coins:+$('n').value})">অনুরোধ পাঠান</button></div>`;
+}
+async function send(fn,args){
+  const {error}=await db.rpc(fn,args);
+  if(error)return alert(error.message);
+  alert('অনুরোধ জমা হয়েছে');balance();feed();
+}
+function support(){window.open(cfg.support_link,'_blank','noopener')}
+load();
+</script></body></html>
